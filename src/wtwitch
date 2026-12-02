@@ -594,7 +594,7 @@ clean_up_tmp()
 download_file()
 {
   local fileToReturn
-  fileToReturn="$(curl "${curlFlags}" --header "Client-ID: ${TWITCH_API_KEY}" \
+  fileToReturn="$(curl --silent --show-error --header "Client-ID: ${TWITCH_API_KEY}" \
   --header "Authorization: Bearer ${apiToken}" "$1")"
 
   # Fix issue #20
@@ -607,7 +607,7 @@ download_file()
     if [[ "${checkTokenError}" == "Invalid OAuth token" ]]; then
       download_token
 
-      fileToReturn="$(curl "${curlFlags}" --header "Client-ID: ${TWITCH_API_KEY}" \
+      fileToReturn="$(curl --silent --show-error --header "Client-ID: ${TWITCH_API_KEY}" \
       --header "Authorization: Bearer ${apiToken}" "$1")"
     fi
   fi
@@ -838,7 +838,8 @@ stream_failure_notify()
 #######################################
 write_setting()
 {
-  local -r tmpJson="$(jq "$1 = \"$2\"" "${CONFIG_FILE}")"
+  local tmpJson
+  tmpJson="$(jq -e --arg value "$2" "$1 = \$value" "${CONFIG_FILE}")" || return 1
   printf "%s" "${tmpJson}" > "${CONFIG_FILE}"
 }
 
@@ -882,7 +883,7 @@ invalidate_cache()
 download_token()
 {
   # Get token
-  local -r tmpJson="$(curl "${curlFlags}" -d "client_id=${TWITCH_API_KEY}&client_secret=${TWITCH_API_SECRET}&grant_type=client_credentials" "${TWITCH_ID_URL}")"
+  local -r tmpJson="$(curl --silent --show-error -d "client_id=${TWITCH_API_KEY}&client_secret=${TWITCH_API_SECRET}&grant_type=client_credentials" "${TWITCH_ID_URL}")"
 
   local -r newToken="$(jq -r ".access_token" <<< "${tmpJson}")"
 
@@ -951,31 +952,15 @@ change_player()
 #######################################
 change_quality()
 {
-  local -r acceptableQualities=("audio_only" "worst" "160p" "160p30" "360p" "360p30" "480p" "480p30" "720p" "720p30" "720p60" "1080p30" "1080p60" "best")
-  local passedCheckMarkerArray=()
+  local -r specifiedQuality="${1,,}"
+  local -r qualityPattern='(audio_only|worst|160p(30)?|360p(30)?|480p(30)?|720p(30|60)?|1080p(30|60)|best)'
 
-  local -r specifiedQuality="$(to_lowercase "$1")"
-
-  # User may try and enter fallback qualities; code should account for this
-  IFS=',' read -r -a qualityArray <<< "$specifiedQuality"
-
-  # For each quality the user has specified
-  for i in "${qualityArray[@]}"; do
-    # Check to make sure it's an acceptable quality
-    for j in "${acceptableQualities[@]}"; do
-      if [[ "${i}" == "${j}" ]]; then
-        passedCheckMarkerArray+=("true")
-      fi
-    done
-  done
-
-  # Make sure there are an equal number of "true" elements in passedCheckMarkers as there are qualities in specifiedQuality
-  if [[ ${#qualityArray[@]} -eq ${#passedCheckMarkerArray[@]} ]]; then
-    write_setting ".quality" "${specifiedQuality}"
-    printf "\n %s %s.\n" "$(get_translation change_quality_success)" "$1"
-  else
+  if [[ ! "${specifiedQuality}" =~ ^${qualityPattern}(,${qualityPattern})*$ ]]; then
     exit_script_on_failure "${specifiedQuality} $(get_translation change_quality_error)."
   fi
+
+  write_setting ".quality" "${specifiedQuality}"
+  printf "\n %s %s.\n" "$(get_translation change_quality_success)" "$1"
 }
 
 #######################################
@@ -1933,7 +1918,7 @@ list_vods()
     if [[ "${userQuality}" == "audio_only" ]] || [[ "${DEBUGGING}" == "on" ]]; then
       streamlink "${streamlinkArgs[@]}" "${vodURL}" "${userQuality}"
     else
-      streamlink "${streamlinkArgs[@]}" "${vodURL}" "${userQuality}" &> /dev/null &
+      streamlink "${streamlinkArgs[@]}" "${vodURL}" "${userQuality}" > /dev/null &
     fi
   fi
 }
@@ -1950,13 +1935,14 @@ list_vods()
 print_vod_info()
 {
   # Get title, date, duration
-  mapfile -t vodData <<< "$(jq -r ".title, .created_at, .duration" <<< "$2")"
+  mapfile -t vodData <<< "$(jq -r '(.title | tostring | gsub("[\r\n]+"; " ")), .created_at, .duration' <<< "$2")"
 
   local -r dateString="$(${DATE_CMD} -d "${vodData[1]}" "+%x %X")"
 
   # Trim VOD title to fit terminal width
   local -r titleCharacters=11
-  local -r maxTitleLength="$(( TERMINAL_WIDTH - titleCharacters - ${#vodData[2]} - ${#dateString} - ${#1} ))"
+  local titleWidth="$(( TERMINAL_WIDTH - titleCharacters - ${#vodData[2]} - ${#dateString} - ${#1} ))"
+  local -r maxTitleLength="$(( titleWidth > 0 ? titleWidth : 0 ))"
   local -r vodTitle="${vodData[0]:0:${maxTitleLength}}"
 
   printf "  %s. %b[%s]%b %s %b(%s)%b\n" "$(( $1 + 1 ))" "${TURQOISE}" "${dateString}" "${NC}" "${vodTitle}" "${ORANGE}" "${vodData[2]}" "${NC}" >> "$3"
@@ -2138,9 +2124,8 @@ esac
 
 # Debugging
 if [[ -n "${WTWITCH_DEBUG:-}" ]]; then
-  # Avoid subshells, print full curl output, and more behavioral changes
+  # Run playback in the foreground and print diagnostic information.
   readonly DEBUGGING="on"
-  readonly curlFlags="--verbose"
 
   # Print log information
   readonly _dashes="-----------------------------------------------------------"
@@ -2162,32 +2147,21 @@ if [[ -n "${WTWITCH_DEBUG:-}" ]]; then
   printf "Dependencies: bash-%s %s\n" "${BASH_VERSION}" "$(jq --version) $(streamlink --version)"
   printf "Date: %s\n\nCommand: wtwitch %s\n\n" "$(${DATE_CMD})" "$*"
 
-  printf "Environment file:"
-  if [[ -f "${ENVIRONMENT_FILE}" ]]; then
-    printf "\n\n%s\n-----End environment file-----\n\n" "$(<"${ENVIRONMENT_FILE}")"
-  else
-    printf " no\n\n"
-  fi
-
-  printf "Config file:\n%s\n\n" "$(jq -r "." "${CONFIG_FILE}")"
   printf "%s\n                         Begin log\n%s\n\n" "${_dashes}" "${_dashes}"
-
-  # Print all commands
-  set -x
 else
   readonly DEBUGGING="off"
-  readonly curlFlags="--silent"
 fi
 
 # Used to calculate output string lengths; see check_twitch_streams_helper()
 # and list_streamers_of_game_helper()
-TERMINAL_WIDTH="$(tput cols)"
+TERMINAL_WIDTH="$(tput cols 2> /dev/null)" || TERMINAL_WIDTH=80
 readonly TERMINAL_WIDTH
 
 # Default to English if language isn't supported
-case "${LANG%_*}" in
+localeName="${LANG:-en}"
+case "${localeName%_*}" in
   "de"|"es"|"fr"|"pt")
-    readonly WTWITCH_LANG="${LANG%_*}"
+    readonly WTWITCH_LANG="${localeName%_*}"
     ;;
   *)
     readonly WTWITCH_LANG="en"

@@ -104,6 +104,9 @@ has_arg 480p30,best
 has_arg --hwdec=auto
 run_cli q 480p30,best
 jq -e '.quality == "480p30,best"' "${XDG_CONFIG_HOME}/wtwitch/config.json" > /dev/null
+for quality in 'best,' $'best\ninvalid'; do
+  if run_cli q "${quality}"; then echo 'Accepted malformed quality list' >&2; exit 1; fi
+done
 
 settings mpv best,audio_only
 run_cli v example 1
@@ -116,7 +119,8 @@ unset TEST_PLAYER_STATUS
 export TEST_STREAMS='{"data":[]}'
 if run_cli w example; then echo 'Tried offline stream' >&2; exit 1; fi
 [[ ! -f "${TEST_ARGS}" ]]
-grep -q 'offline' "${test_dir}/output"
+grep -Fq 'is not online' "${test_dir}/output"
+if grep -Fq 'test-token' "${test_dir}/output"; then echo 'Debug output exposed the API token' >&2; exit 1; fi
 unset TEST_STREAMS
 
 printf '%s' '{"data":[]}' > "${TEST_VIDEOS}"

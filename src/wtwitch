@@ -1790,15 +1790,21 @@ block()
   mapfile -t localizedStrings <<< "$(jq -r ".removed.${WTWITCH_LANG}, .added.${WTWITCH_LANG}, .from_blocklist.${WTWITCH_LANG}, .to_blocklist.${WTWITCH_LANG}, .blocklist.${WTWITCH_LANG}" <<< "${TRANSLATIONS}")"
 
   shift
-  local streamerToBlock
+  local streamerToBlock tmpBlocklist
 
   if [[ $# -gt 0 ]]; then
     while [[ $# -gt 0 ]]; do
       streamerToBlock="$(to_lowercase "$1")"
 
       # If streamer is already blocked, un-block them
-      if [[ "${blocklist}" == *"${streamerToBlock}"* ]]; then
-        sed -i "/${streamerToBlock}/d" "${BLOCKLIST_FILE}"
+      if grep -Fqx -e "${streamerToBlock}" "${BLOCKLIST_FILE}"; then
+        tmpBlocklist="$(mktemp "${BLOCKLIST_FILE}.XXXXXXXX")" || return 1
+        # grep returns 1 when the removed name was the only entry.
+        if ! { grep -Fvx -e "${streamerToBlock}" "${BLOCKLIST_FILE}" || [[ $? -eq 1 ]]; } > "${tmpBlocklist}" ||
+          ! mv -f "${tmpBlocklist}" "${BLOCKLIST_FILE}"; then
+          rm -f "${tmpBlocklist}"
+          return 1
+        fi
         printf "\n %s %s %s.\n" "${localizedStrings[0]}" "${streamerToBlock}"  "${localizedStrings[2]}"
       else
         printf "%s\n" "${streamerToBlock}" >> "${BLOCKLIST_FILE}"
@@ -2137,7 +2143,7 @@ if [[ -n "${WTWITCH_DEBUG:-}" ]]; then
   fi
 
   if [[ -f /etc/os-release ]]; then
-    OS_NAME="$(grep -G "^NAME=" /etc/os-release)"
+    OS_NAME="$(grep "^NAME=" /etc/os-release)"
     readonly OS_NAME
   fi
 

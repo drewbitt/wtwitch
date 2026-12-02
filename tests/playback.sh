@@ -126,4 +126,11 @@ unset TEST_STREAMS
 printf '%s' '{"data":[]}' > "${TEST_VIDEOS}"
 reject_vod 1
 
-printf 'Passed playback selection, VOD input, titles, qualities, player fallback, and failure checks.\n'
+blocklist_file="${XDG_CONFIG_HOME}/wtwitch/blocklist"
+printf '%s\n' example example_alt > "${blocklist_file}"
+run_cli b example other other
+[[ "$(< "${blocklist_file}")" == example_alt ]]
+run_cli b example_alt
+[[ ! -s "${blocklist_file}" ]]
+
+printf 'Passed playback selection, VOD input, titles, qualities, player fallback, failure, and blocklist checks.\n'
